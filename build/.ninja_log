@@ -7,3 +7,7 @@
 1122	1173	1784829882734992280	xpad-gip-kernel-init	33eacbf5be4d6f9a
 2	1862	1784829881615751180	CMakeFiles/xpad-gip-probe.dir/src/decoder.cpp.o	e205bcfd47e644a2
 1862	1919	1784829883474988547	xpad-gip-probe	8a962e8e5e2f97c1
+2	1202	1784915095110524112	CMakeFiles/xpad-gip-kernel-init.dir/src/probe_kernel_init.cpp.o	d23a4876210ef973
+2	1227	1784915095111837485	CMakeFiles/xpad-gip-async.dir/src/probe_async.cpp.o	6d0aaa4b12a9e722
+1202	1276	1784915096310516711	xpad-gip-kernel-init	33eacbf5be4d6f9a
+1227	1290	1784915096335514497	xpad-gip-async	1d68db41102199bc

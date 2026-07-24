@@ -39,7 +39,8 @@
 					[
 						0,
 						1,
-						2
+						2,
+						3
 					]
 				}
 			],
@@ -61,7 +62,8 @@
 					[
 						0,
 						1,
-						2
+						2,
+						3
 					]
 				}
 			],
@@ -72,6 +74,13 @@
 					"id" : "xpad-gip::@6890427a1f51a3e7e1df",
 					"jsonFile" : "target-xpad-gip-Debug-b4f2345ed56f963818c7.json",
 					"name" : "xpad-gip",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "xpad-gip-async::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-xpad-gip-async-Debug-42cf119fecfb79dbd66a.json",
+					"name" : "xpad-gip-async",
 					"projectIndex" : 0
 				},
 				{

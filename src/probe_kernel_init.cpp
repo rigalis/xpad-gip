@@ -84,12 +84,15 @@ int main() {
         int ret = libusb_interrupt_transfer(handle, EP_IN, buf, sizeof(buf), &t, 1000);
         if (ret == 0 && t > 0) {
             fmt::print("[{:3d}] {}b: ", i, t);
-            for (int j = 0; j < t && j < 20; ++j) fmt::print("{:02x} ", buf[j]);
+            for (int j = 0; j < t && j < 20; ++j)
+             fmt::print("{:02x} ", buf[j]);
+
             if (t > 20) fmt::print("...");
             if (buf[0] == 0x20) fmt::print(" <<< INPUT");
             fmt::println("");
             if (buf[0] == 0x20) break;
         } else if (ret == LIBUSB_ERROR_TIMEOUT) {
+            
         } else {
             fmt::println("[{:3d}] error: {}", i, libusb_error_name(ret));
             break;

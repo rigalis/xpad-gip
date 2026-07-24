@@ -175,6 +175,45 @@ build xpad-gip-kernel-init: CXX_EXECUTABLE_LINKER__xpad-gip-kernel-init_Debug CM
   TARGET_PDB = xpad-gip-kernel-init.dbg
   TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-kernel-init.dir
 
+# =============================================================================
+# Object build statements for EXECUTABLE target xpad-gip-async
+
+
+#############################################
+# Order-only phony target for xpad-gip-async
+
+build cmake_object_order_depends_target_xpad-gip-async: phony || .
+
+build CMakeFiles/xpad-gip-async.dir/src/probe_async.cpp.o: CXX_COMPILER__xpad-gip-async_unscanned_Debug /home/rigalis/Documents/dev-workspace/xpad-gip/src/probe_async.cpp || cmake_object_order_depends_target_xpad-gip-async
+  CONFIG = Debug
+  DEP_FILE = CMakeFiles/xpad-gip-async.dir/src/probe_async.cpp.o.d
+  FLAGS = -g -std=gnu++20
+  INCLUDES = -I/usr/include/libusb-1.0
+  OBJECT_DIR = CMakeFiles/xpad-gip-async.dir
+  OBJECT_FILE_DIR = CMakeFiles/xpad-gip-async.dir/src
+  TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-async.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target xpad-gip-async
+
+
+#############################################
+# Link the executable xpad-gip-async
+
+build xpad-gip-async: CXX_EXECUTABLE_LINKER__xpad-gip-async_Debug CMakeFiles/xpad-gip-async.dir/src/probe_async.cpp.o
+  CONFIG = Debug
+  DEP_FILE = CMakeFiles/xpad-gip-async.dir/link.d
+  FLAGS = -g
+  LINK_FLAGS = -Wl,--dependency-file=CMakeFiles/xpad-gip-async.dir/link.d
+  LINK_LIBRARIES = -lusb-1.0  -lfmt
+  OBJECT_DIR = CMakeFiles/xpad-gip-async.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = xpad-gip-async
+  TARGET_PDB = xpad-gip-async.dbg
+  TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-async.dir
+
 
 #############################################
 # Utility command for edit_cache
@@ -210,7 +249,7 @@ build rebuild_cache: phony CMakeFiles/rebuild_cache.util
 #############################################
 # Folder: /home/rigalis/Documents/dev-workspace/xpad-gip/build
 
-build all: phony xpad-gip xpad-gip-probe xpad-gip-kernel-init
+build all: phony xpad-gip xpad-gip-probe xpad-gip-kernel-init xpad-gip-async
 
 # =============================================================================
 # Built-in targets

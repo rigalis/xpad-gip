@@ -43,3 +43,13 @@ target_include_directories(xpad-gip-kernel-init PRIVATE
 target_link_libraries(xpad-gip-kernel-init PRIVATE
     ${LIBUSB_LIBRARIES}
     ${FMT_LIBRARIES})
+
+add_executable(xpad-gip-async src/probe_async.cpp)
+
+target_include_directories(xpad-gip-async PRIVATE
+    ${LIBUSB_INCLUDE_DIRS}
+    ${FMT_INCLUDE_DIRS})
+    
+target_link_libraries(xpad-gip-async PRIVATE
+    ${LIBUSB_LIBRARIES}
+    ${FMT_LIBRARIES})
