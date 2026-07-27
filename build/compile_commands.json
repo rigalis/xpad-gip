@@ -46,5 +46,11 @@
   "command": "/usr/bin/g++ -I/usr/include/libusb-1.0 -g -std=gnu++20 -o CMakeFiles/xpad-gip-definitive.dir/src/probe_definitive.cpp.o -c /home/rigalis/Documents/dev-workspace/xpad-gip/src/probe_definitive.cpp",
   "file": "/home/rigalis/Documents/dev-workspace/xpad-gip/src/probe_definitive.cpp",
   "output": "/home/rigalis/Documents/dev-workspace/xpad-gip/build/CMakeFiles/xpad-gip-definitive.dir/src/probe_definitive.cpp.o"
+},
+{
+  "directory": "/home/rigalis/Documents/dev-workspace/xpad-gip/build",
+  "command": "/usr/bin/g++ -I/usr/include/libusb-1.0 -g -std=gnu++20 -o CMakeFiles/xpad-gip-clear.dir/src/probe_clear.cpp.o -c /home/rigalis/Documents/dev-workspace/xpad-gip/src/probe_clear.cpp",
+  "file": "/home/rigalis/Documents/dev-workspace/xpad-gip/src/probe_clear.cpp",
+  "output": "/home/rigalis/Documents/dev-workspace/xpad-gip/build/CMakeFiles/xpad-gip-clear.dir/src/probe_clear.cpp.o"
 }
 ]

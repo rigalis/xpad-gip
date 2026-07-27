@@ -13,3 +13,5 @@
 979	1023	1785172301009448820	xpad-gip-stream	975b0e9352c502d6
 1	1064	1785173700668918490	CMakeFiles/xpad-gip-definitive.dir/src/probe_definitive.cpp.o	aa3f16c86e5ab5df
 1064	1103	1785173701731926687	xpad-gip-definitive	f7f6399ed5aef9c2
+2	1319	1785175786073067132	CMakeFiles/xpad-gip-clear.dir/src/probe_clear.cpp.o	5111d7ad2145b5b
+1319	1370	1785175787390098253	xpad-gip-clear	d8732ee1e8c81159

@@ -4,5 +4,6 @@
 /home/rigalis/Documents/dev-workspace/xpad-gip/build/CMakeFiles/xpad-gip-async.dir
 /home/rigalis/Documents/dev-workspace/xpad-gip/build/CMakeFiles/xpad-gip-stream.dir
 /home/rigalis/Documents/dev-workspace/xpad-gip/build/CMakeFiles/xpad-gip-definitive.dir
+/home/rigalis/Documents/dev-workspace/xpad-gip/build/CMakeFiles/xpad-gip-clear.dir
 /home/rigalis/Documents/dev-workspace/xpad-gip/build/CMakeFiles/edit_cache.dir
 /home/rigalis/Documents/dev-workspace/xpad-gip/build/CMakeFiles/rebuild_cache.dir

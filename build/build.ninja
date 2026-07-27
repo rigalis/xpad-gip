@@ -292,6 +292,45 @@ build xpad-gip-definitive: CXX_EXECUTABLE_LINKER__xpad-gip-definitive_Debug CMak
   TARGET_PDB = xpad-gip-definitive.dbg
   TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-definitive.dir
 
+# =============================================================================
+# Object build statements for EXECUTABLE target xpad-gip-clear
+
+
+#############################################
+# Order-only phony target for xpad-gip-clear
+
+build cmake_object_order_depends_target_xpad-gip-clear: phony || .
+
+build CMakeFiles/xpad-gip-clear.dir/src/probe_clear.cpp.o: CXX_COMPILER__xpad-gip-clear_unscanned_Debug /home/rigalis/Documents/dev-workspace/xpad-gip/src/probe_clear.cpp || cmake_object_order_depends_target_xpad-gip-clear
+  CONFIG = Debug
+  DEP_FILE = CMakeFiles/xpad-gip-clear.dir/src/probe_clear.cpp.o.d
+  FLAGS = -g -std=gnu++20
+  INCLUDES = -I/usr/include/libusb-1.0
+  OBJECT_DIR = CMakeFiles/xpad-gip-clear.dir
+  OBJECT_FILE_DIR = CMakeFiles/xpad-gip-clear.dir/src
+  TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-clear.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target xpad-gip-clear
+
+
+#############################################
+# Link the executable xpad-gip-clear
+
+build xpad-gip-clear: CXX_EXECUTABLE_LINKER__xpad-gip-clear_Debug CMakeFiles/xpad-gip-clear.dir/src/probe_clear.cpp.o
+  CONFIG = Debug
+  DEP_FILE = CMakeFiles/xpad-gip-clear.dir/link.d
+  FLAGS = -g
+  LINK_FLAGS = -Wl,--dependency-file=CMakeFiles/xpad-gip-clear.dir/link.d
+  LINK_LIBRARIES = -lusb-1.0  -lfmt
+  OBJECT_DIR = CMakeFiles/xpad-gip-clear.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = xpad-gip-clear
+  TARGET_PDB = xpad-gip-clear.dbg
+  TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-clear.dir
+
 
 #############################################
 # Utility command for edit_cache
@@ -327,7 +366,7 @@ build rebuild_cache: phony CMakeFiles/rebuild_cache.util
 #############################################
 # Folder: /home/rigalis/Documents/dev-workspace/xpad-gip/build
 
-build all: phony xpad-gip xpad-gip-probe xpad-gip-kernel-init xpad-gip-async xpad-gip-stream xpad-gip-definitive
+build all: phony xpad-gip xpad-gip-probe xpad-gip-kernel-init xpad-gip-async xpad-gip-stream xpad-gip-definitive xpad-gip-clear
 
 # =============================================================================
 # Built-in targets
