@@ -59,7 +59,17 @@ add_executable(xpad-gip-stream src/probe_stream.cpp)
 target_include_directories(xpad-gip-stream PRIVATE
     ${LIBUSB_INCLUDE_DIRS}
     ${FMT_INCLUDE_DIRS})
-    
+
 target_link_libraries(xpad-gip-stream PRIVATE
+    ${LIBUSB_LIBRARIES}
+    ${FMT_LIBRARIES})
+
+add_executable(xpad-gip-definitive src/probe_definitive.cpp)
+
+target_include_directories(xpad-gip-definitive PRIVATE
+    ${LIBUSB_INCLUDE_DIRS}
+    ${FMT_INCLUDE_DIRS})
+    
+target_link_libraries(xpad-gip-definitive PRIVATE
     ${LIBUSB_LIBRARIES}
     ${FMT_LIBRARIES})

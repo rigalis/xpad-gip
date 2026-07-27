@@ -214,6 +214,84 @@ build xpad-gip-async: CXX_EXECUTABLE_LINKER__xpad-gip-async_Debug CMakeFiles/xpa
   TARGET_PDB = xpad-gip-async.dbg
   TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-async.dir
 
+# =============================================================================
+# Object build statements for EXECUTABLE target xpad-gip-stream
+
+
+#############################################
+# Order-only phony target for xpad-gip-stream
+
+build cmake_object_order_depends_target_xpad-gip-stream: phony || .
+
+build CMakeFiles/xpad-gip-stream.dir/src/probe_stream.cpp.o: CXX_COMPILER__xpad-gip-stream_unscanned_Debug /home/rigalis/Documents/dev-workspace/xpad-gip/src/probe_stream.cpp || cmake_object_order_depends_target_xpad-gip-stream
+  CONFIG = Debug
+  DEP_FILE = CMakeFiles/xpad-gip-stream.dir/src/probe_stream.cpp.o.d
+  FLAGS = -g -std=gnu++20
+  INCLUDES = -I/usr/include/libusb-1.0
+  OBJECT_DIR = CMakeFiles/xpad-gip-stream.dir
+  OBJECT_FILE_DIR = CMakeFiles/xpad-gip-stream.dir/src
+  TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-stream.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target xpad-gip-stream
+
+
+#############################################
+# Link the executable xpad-gip-stream
+
+build xpad-gip-stream: CXX_EXECUTABLE_LINKER__xpad-gip-stream_Debug CMakeFiles/xpad-gip-stream.dir/src/probe_stream.cpp.o
+  CONFIG = Debug
+  DEP_FILE = CMakeFiles/xpad-gip-stream.dir/link.d
+  FLAGS = -g
+  LINK_FLAGS = -Wl,--dependency-file=CMakeFiles/xpad-gip-stream.dir/link.d
+  LINK_LIBRARIES = -lusb-1.0  -lfmt
+  OBJECT_DIR = CMakeFiles/xpad-gip-stream.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = xpad-gip-stream
+  TARGET_PDB = xpad-gip-stream.dbg
+  TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-stream.dir
+
+# =============================================================================
+# Object build statements for EXECUTABLE target xpad-gip-definitive
+
+
+#############################################
+# Order-only phony target for xpad-gip-definitive
+
+build cmake_object_order_depends_target_xpad-gip-definitive: phony || .
+
+build CMakeFiles/xpad-gip-definitive.dir/src/probe_definitive.cpp.o: CXX_COMPILER__xpad-gip-definitive_unscanned_Debug /home/rigalis/Documents/dev-workspace/xpad-gip/src/probe_definitive.cpp || cmake_object_order_depends_target_xpad-gip-definitive
+  CONFIG = Debug
+  DEP_FILE = CMakeFiles/xpad-gip-definitive.dir/src/probe_definitive.cpp.o.d
+  FLAGS = -g -std=gnu++20
+  INCLUDES = -I/usr/include/libusb-1.0
+  OBJECT_DIR = CMakeFiles/xpad-gip-definitive.dir
+  OBJECT_FILE_DIR = CMakeFiles/xpad-gip-definitive.dir/src
+  TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-definitive.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target xpad-gip-definitive
+
+
+#############################################
+# Link the executable xpad-gip-definitive
+
+build xpad-gip-definitive: CXX_EXECUTABLE_LINKER__xpad-gip-definitive_Debug CMakeFiles/xpad-gip-definitive.dir/src/probe_definitive.cpp.o
+  CONFIG = Debug
+  DEP_FILE = CMakeFiles/xpad-gip-definitive.dir/link.d
+  FLAGS = -g
+  LINK_FLAGS = -Wl,--dependency-file=CMakeFiles/xpad-gip-definitive.dir/link.d
+  LINK_LIBRARIES = -lusb-1.0  -lfmt
+  OBJECT_DIR = CMakeFiles/xpad-gip-definitive.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = xpad-gip-definitive
+  TARGET_PDB = xpad-gip-definitive.dbg
+  TARGET_SUPPORT_DIR = CMakeFiles/xpad-gip-definitive.dir
+
 
 #############################################
 # Utility command for edit_cache
@@ -249,7 +327,7 @@ build rebuild_cache: phony CMakeFiles/rebuild_cache.util
 #############################################
 # Folder: /home/rigalis/Documents/dev-workspace/xpad-gip/build
 
-build all: phony xpad-gip xpad-gip-probe xpad-gip-kernel-init xpad-gip-async
+build all: phony xpad-gip xpad-gip-probe xpad-gip-kernel-init xpad-gip-async xpad-gip-stream xpad-gip-definitive
 
 # =============================================================================
 # Built-in targets
