@@ -1,0 +1,37 @@
+/* xpad-gip Phase 3: kernel->userspace latency prototype (bpftrace)
+ *
+ * Chain measured (STUDY_GUIDE Step 51):
+ *   USB interrupt (xone_wired_complete_data_in)
+ *     -> GIP dispatch -> gamepad report -> input subsystem
+ *     -> evdev (evdev_events) -> userspace read (/dev/input/event22)
+ *
+ * Usage:
+ *   Wiggle sticks / press buttons, then:
+ *   sudo bpftrace bpf/latency.bt
+ *   Ctrl-C prints @delta (ns) hist + @gap (ns) inter-arrival hist.
+ *
+ * Notes:
+ * - Controller NAKs while idle, so complete_data_in fires only on
+ *   real packets (status/input). Expect ~4ms gaps at 250Hz streaming.
+ * - evdev delivery side is traced at input_pass_values (batch handoff
+ *   from input core to handlers incl. evdev). evdev_events itself is
+ *   not hit by fentry on this kernel, so input_pass_values is used as
+ *   the "kernel done" timestamp instead.
+ */
+
+fentry:xone_wired:xone_wired_complete_data_in
+{
+  $now = (int64)nsecs;
+  if (@last != 0) {
+    @gap = hist($now - @last);
+  }
+  @last = $now;
+  @klen = hist(args->urb->actual_length);
+}
+
+fentry:vmlinux:input_pass_values
+{
+  if (@last != 0) {
+    @delta = hist((int64)nsecs - @last);
+  }
+}
