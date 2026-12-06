@@ -1,4 +1,5 @@
 #include "xpad-gip/decoder.h"
+
 #include <cstring>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -24,38 +25,40 @@ static GipButtonState decode_buttons(uint16_t raw) {
 }
 
 std::optional<GipReport> GipDecoder::decode(const uint8_t* data, size_t len) const {
-
-    if (!data || len < GIP_HEADER_SIZE)
+    if (!data || len < GIP_HEADER_SIZE) {
         return std::nullopt;
+    }
+
     uint8_t command = data[0];
-    uint16_t sequence = static_cast<uint16_t>(data[2])
-                      | (static_cast<uint16_t>(data[3]) << 8);
+    uint16_t sequence = static_cast<uint16_t>(data[2]) | (static_cast<uint16_t>(data[3]) << 8);
 
-    if (command != 0x20)
+    // Input report command (0x20) — controller state update
+    if (command != 0x20) {
         return std::nullopt;
+    }
+
     const uint8_t* payload = data + GIP_HEADER_SIZE;
     size_t payload_len = len - GIP_HEADER_SIZE;
 
-    if (payload_len < 14)
+    // Need at least 14 bytes for full controller state
+    if (payload_len < 14) {
         return std::nullopt;
+    }
+
     uint16_t buttons_raw = static_cast<uint16_t>(payload[GIP_BUTTONS])
                          | (static_cast<uint16_t>(payload[GIP_BUTTONS + 1]) << 8);
 
     uint16_t lt = static_cast<uint16_t>(payload[GIP_LT])
                 | (static_cast<uint16_t>(payload[GIP_LT + 1]) << 8);
-
     uint16_t rt = static_cast<uint16_t>(payload[GIP_RT])
                 | (static_cast<uint16_t>(payload[GIP_RT + 1]) << 8);
 
     int16_t lx = static_cast<int16_t>(payload[GIP_LX])
                | (static_cast<int16_t>(payload[GIP_LX + 1]) << 8);
-
     int16_t ly = static_cast<int16_t>(payload[GIP_LY])
                | (static_cast<int16_t>(payload[GIP_LY + 1]) << 8);
-
     int16_t rx = static_cast<int16_t>(payload[GIP_RX])
                | (static_cast<int16_t>(payload[GIP_RX + 1]) << 8);
-
     int16_t ry = static_cast<int16_t>(payload[GIP_RY])
                | (static_cast<int16_t>(payload[GIP_RY + 1]) << 8);
 

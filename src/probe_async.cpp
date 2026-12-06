@@ -14,10 +14,7 @@ constexpr int      TIMEOUT_MS = 1000;
 
 static void unbind_xpad() {
     FILE* f = fopen("/sys/bus/usb/drivers/xpad/unbind", "w");
-    if (f) { 
-        fprintf(f, "%s", "1-1:1.0"); 
-        fclose(f); 
-    }
+    if (f) { fprintf(f, "%s", "1-1:1.0"); fclose(f); }
 }
 
 int main() {
@@ -25,32 +22,26 @@ int main() {
     fmt::println("Reader thread + main thread init\n");
 
     unbind_xpad();
-
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    libusb_context* ctx = nullptr;
 
+    libusb_context* ctx = nullptr;
     libusb_init(&ctx);
     libusb_set_option(ctx, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_ERROR);
+
     libusb_device_handle* handle = libusb_open_device_with_vid_pid(ctx, VENDOR_ID, PRODUCT_ID);
-
-    if (!handle) { 
-        fmt::println("not found"); return 1; 
-    }
-
+    if (!handle) { fmt::println("not found"); return 1; }
     if (libusb_kernel_driver_active(handle, IFACE_NUM) == 1)
         libusb_detach_kernel_driver(handle, IFACE_NUM);
-
     libusb_claim_interface(handle, IFACE_NUM);
 
+    // Launch reader thread
     int input_count = 0;
     int poll_count = 0;
-
     std::atomic<bool> streaming{false};
     std::atomic<bool> reader_done{false};
 
     auto reader = [&]() {
         fmt::println("[Reader] Started\n");
-
         while (!reader_done && input_count < 10) {
             uint8_t buf[64] = {};
             int t = 0;
@@ -64,12 +55,14 @@ int main() {
                         input_count, t, btn, buf[6], buf[7]);
                     streaming = true;
                 } else if (buf[0] == 0x03) {
+                    // Status — print every 10th
                     if (poll_count % 10 == 0)
                         fmt::println("  RD STATUS seq={}", buf[2]);
                 } else {
                     fmt::println("  RD CMD=0x{:02x} {}b", buf[0], t);
                 }
             }
+            // r == TIMEOUT is silent
         }
         if (input_count >= 10)
             fmt::println("[Reader] Got 10 inputs — streaming confirmed!");
@@ -78,12 +71,15 @@ int main() {
     };
 
     std::thread reader_thread(reader);
+
+    // Give reader a moment to start
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    // Now send init from main thread
     fmt::println("[Main] SET_INTERFACE iface 1...");
     libusb_control_transfer(handle, 0x01, 0x0b, 0x0000, 0x0001, nullptr, 0, TIMEOUT_MS);
-    
-    fmt::println("[Main] Sending init packets...\n");
 
+    fmt::println("[Main] Sending init packets...\n");
     {
         uint8_t pwr[]  = {0x05, 0x20, 0x00, 0x01, 0x00};
         uint8_t led[]  = {0x0a, 0x20, 0x01, 0x03, 0x00, 0x01, 0x14};
@@ -94,9 +90,9 @@ int main() {
         libusb_interrupt_transfer(handle, EP_OUT, const_cast<uint8_t*>(auth), 6, &t, TIMEOUT_MS);
     }
 
+    // Wait for streaming with timeout
     fmt::println("[Main] Waiting for input reports (10s)...\n");
     auto start = std::chrono::steady_clock::now();
-
     while (!streaming) {
         auto elapsed = std::chrono::steady_clock::now() - start;
         if (elapsed > std::chrono::seconds(10)) {
@@ -105,6 +101,8 @@ int main() {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
+
+    // Give reader more time to accumulate reports
     if (streaming) {
         fmt::println("[Main] Streaming detected! Waiting for more reports...\n");
         std::this_thread::sleep_for(std::chrono::seconds(5));
@@ -112,11 +110,11 @@ int main() {
 
     reader_done = true;
     reader_thread.join();
+
     fmt::println("\nDone. {} polls, {} input (0x20) reports.", poll_count, input_count);
 
     libusb_release_interface(handle, IFACE_NUM);
     libusb_close(handle);
     libusb_exit(ctx);
-
     return 0;
 }
