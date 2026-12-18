@@ -1,22 +1,12 @@
-# xpad-gip: The Complete Build Narrative
+# xpad-gip study guide
 
-> *A journey from plugging in a controller to measuring kernel latency with eBPF*
+I started this project with a HyperX Clutch Gladiate RGB controller and a set of questions I could not answer from documentation alone. I wanted to see the raw USB transfers, decode the Game Input Protocol myself, check what the kernel driver does with each report, and measure where time is spent between a button press and a userspace event. I also wanted to test whether reports could be intercepted or generated from userspace.
 
----
+This guide records the work in the order I did it. I kept the failed probes, incorrect assumptions, and debugging steps in the text because several of them explain why the later code is shaped the way it is.
 
-## Prologue: Why This Project Exists
+## 1. Device enumeration
 
-I had a controller — a HyperX Clutch Gladiate RGB — and I wanted to understand **everything** that happens between pressing a button and seeing it arrive in a game. Not just "it works," but: What bytes travel over the wire? What does the kernel driver do with them? How long does each layer take? Can I intercept, modify, or synthesize new data from the raw stream?
-
-This project is the result of that curiosity. It's called **xpad-gip** because it sits on top of the kernel's `xpad` driver and speaks the **G**ame **I**nput **P**rotocol that Xbox One controllers use.
-
-The guide that follows is a complete walkthrough of how we built it — every decision, every discovery, every dead end, and every breakthrough.
-
----
-
-## Part 1: Groundwork
-
-### Step 1: Does the Controller Even Show Up?
+### Step 1: Checking enumeration
 
 Before writing a single line of code, we need to confirm the system sees the controller. This is USB 101.
 
@@ -29,23 +19,23 @@ Output snippet:
 Bus 001 Device 007: ID 03f0:07a0 HP, Inc HyperX Clutch Gladiate RGB Controller for Xbox
 ```
 
-**What we learned:**
-- **VID 0x03f0** = HP/HyperX (correct — not 0x045e = Microsoft)
+Findings:
+- **VID 0x03f0** = HP/HyperX (correct: not 0x045e = Microsoft)
 - **PID 0x07a0** = The specific model
 - **Bus 001** = USB 2.0 root hub (the controller is a USB 2.0 device, even over USB-C)
-- **Speed**: Full Speed (12 Mbps) — confirmed later with `lsusb -t`
+- **Speed**: Full Speed (12 Mbps): confirmed later with `lsusb -t`
 
 This is our first debugging target: if `lsusb` shows it, the USB subsystem enumerated it. If not, check cables, ports, or kernel logs.
 
-### Step 2: What Does the Kernel Think It Is?
+### Step 2: Descriptors and driver matching
 
-USB devices describe themselves through **descriptors**. Let's read them:
+USB devices expose configuration through descriptors. I read the device descriptor with:
 
 ```bash
 sudo lsusb -vd 03f0:07a0
 ```
 
-This dumps the full descriptor tree. The critical findings:
+The command dumps the full descriptor tree. The relevant fields:
 
 ```
 bDeviceClass          255 Vendor Specific Class
@@ -53,7 +43,7 @@ bDeviceSubClass        71
 bDeviceProtocol       208
 ```
 
-This is NOT a standard HID device. The subclass 71 + protocol 208 combination is how the kernel identifies Xbox One controllers. The xpad driver has a specific match entry:
+The device class is vendor-specific. The kernel identifies Xbox One controllers by subclass 71 and protocol 208. The xpad driver has a matching entry for that pair:
 
 ```c
 // From the kernel source (drivers/input/joystick/xpad.c):
@@ -64,7 +54,7 @@ This is NOT a standard HID device. The subclass 71 + protocol 208 combination is
     .bInterfaceProtocol = (pr)
 ```
 
-**Why subclass 71?** Microsoft assigned it. Every Xbox One compatible controller uses it. Protocol 208 means "wired Xbox One" (wireless uses different values).
+Subclass 71 and protocol 208 are the values used by the match entry. Protocol 208 identifies wired Xbox One controllers. Wireless models use different protocol values.
 
 The interface descriptors reveal two interfaces:
 
@@ -78,9 +68,9 @@ Interface 1 (Audio):
   EP 0x02 OUT: isochronous, 228 bytes, bInterval=1 → 1ms
 ```
 
-**Key insight about bInterval=4**: At Full Speed (12 Mbps), interrupt endpoint intervals are in milliseconds. So bInterval=4 means the host polls the controller **every 4 milliseconds**. That gives a theoretical maximum polling rate of **250 Hz**. This 4ms floor is critical for our latency analysis later — even in the best case, you can't get faster than this over USB.
+With `bInterval=4` at Full Speed (12 Mbps), the host polls an interrupt endpoint every 4 milliseconds. The maximum report rate is therefore 250 Hz, and the polling delay contributes 0 to 4 ms to any latency measurement taken later.
 
-### Step 3: What Did the Kernel Do With It?
+### Step 3: Driver binding and input devices
 
 The USB tree shows driver binding:
 
@@ -95,7 +85,7 @@ Output:
     |__ Port 001: Dev 007, If 1, Class=Vendor Specific Class, Driver=[none], 12M
 ```
 
-Interface 0 is claimed by `xpad`. Interface 1 (audio) has no driver — it would need a separate audio driver.
+Interface 0 is claimed by `xpad`. Interface 1 (audio) has no driver: it would need a separate audio driver.
 
 The `xpad` driver created an input device:
 
@@ -114,11 +104,11 @@ Two devices were created:
 - **event22**: The evdev interface (standard for input events)
 - **js0**: The legacy joystick interface
 
-**Critical observation**: No hidraw device. This is NOT a HID device — it's vendor-specific. The xpad driver talks directly to the USB interrupt endpoints. This means our original plan to read from hidraw was invalid. We need **libusb** to claim the vendor-specific interface directly.
+No hidraw node appears for the controller. I first planned to use hidraw, then found the device is vendor-specific. The xpad driver reads the USB interrupt endpoints directly, so userspace access needs libusb to claim interface 0.
 
-### Step 4: Does the Controller Actually Work?
+### Step 4: Checking the input device with evtest
 
-Let's verify with a quick evtest:
+I checked the input device with evtest:
 
 ```bash
 timeout 3 sudo evtest /dev/input/event22
@@ -149,23 +139,22 @@ This confirms:
 
 Now we know what the kernel DOES with the controller. Our job is to intercept the raw USB stream before it reaches the kernel's input subsystem, decode the GIP protocol ourselves, and optionally re-inject events via uinput.
 
----
 
-## Part 2: Project Scaffolding
+## 2. Project setup
 
 ### Step 5: Choosing the Tools
 
 **Toolchain decisions:**
 
-1. **Language**: C++20 — modern enough for `std::optional`, structured bindings, `constexpr`; stable enough for GCC 16 (Arch provides GCC 16.1.1)
+1. **Language**: C++20: modern enough for `std::optional`, structured bindings, `constexpr`; stable enough for GCC 16 (Arch provides GCC 16.1.1)
 
-2. **USB library**: libusb 1.0 — the standard for userspace USB. Handles kernel driver detachment, interrupt transfers, and hotplug.
+2. **USB library**: libusb 1.0: the standard for userspace USB. Handles kernel driver detachment, interrupt transfers, and hotplug.
 
 3. **String formatting**: `fmt` library (the reference implementation for C++20 `std::format`). We'd use `std::print` (C++23) but it's not widely supported yet.
 
-4. **JSON**: nlohmann-json — header-only, widely used, simple API.
+4. **JSON**: nlohmann-json: header-only, widely used, simple API.
 
-5. **Build system**: CMake — standard for C++ projects. Provides `compile_commands.json` for clangd IDE support.
+5. **Build system**: CMake: standard for C++ projects. Provides `compile_commands.json` for clangd IDE support.
 
 6. **eBPF**: bpftrace for quick experiments; libbpf + BPF CO-RE for production (Phase 3).
 
@@ -194,7 +183,7 @@ sudo pacman -S libusb fmt nlohmann-json bpftrace cmake
 
 **Why `include/xpad-gip/` as a subdirectory?** This is the "named header" convention. When you `#include <xpad-gip/decoder.h>`, it's clear which project it belongs to. No header name collisions.
 
-### Step 7: CMakeLists.txt — The Build System
+### Step 7: Build configuration
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
@@ -224,22 +213,21 @@ target_link_libraries(xpad-gip PRIVATE
 
 **Why separate binaries for probes?** Each probe is a self-contained experiment. Rather than pollute main.cpp with conditional compilation, each gets its own executable target. CMake handles all the linking.
 
----
 
-## Part 3: The GIP Decoder
+## 3. GIP decoder
 
 ### Step 8: Understanding the GIP Packet Format
 
 The Game Input Protocol is documented in three key places:
-1. **`drivers/input/joystick/xpad.c`** — The kernel implementation (canonical)
-2. **`https://github.com/kylelemons/xbox/blob/master/xbox.go`** — Early reverse engineering
-3. **`https://github.com/quantus/xbox-one-controller-protocol`** — The original protocol reference
+1. **`drivers/input/joystick/xpad.c`**: The kernel implementation (canonical)
+2. **`https://github.com/kylelemons/xbox/blob/master/xbox.go`**: Early reverse engineering
+3. **`https://github.com/quantus/xbox-one-controller-protocol`**: The original protocol reference
 
 **GIP Header (4 bytes):**
 ```
-Byte 0: Command      — e.g., 0x20 = input report, 0x04 = identify, 0x05 = power
-Byte 1: Flags        — 0x20 = GIP_OPT_INTERNAL (internal command)
-Byte 2: Sequence lo  — Lower 8 bits of the sequence number
+Byte 0: Command     : e.g., 0x20 = input report, 0x04 = identify, 0x05 = power
+Byte 1: Flags       : 0x20 = GIP_OPT_INTERNAL (internal command)
+Byte 2: Sequence lo : Lower 8 bits of the sequence number
 Byte 3: [7:4] = payload length in DWORDs, [3:0] = upper sequence bits
 ```
 
@@ -289,7 +277,7 @@ Bit 15: LS (left stick press)
 Bit 3:  RS (right stick press)
 ```
 
-Note: RS is bit 3, not bit 12 or 16. This is not a contiguous bitmask — buttons don't follow bit-order convention necessarily.
+RS is bit 3. The remaining button bits are not in contiguous order.
 
 ### Step 9: Writing the Decoder Header
 
@@ -318,12 +306,12 @@ constexpr size_t GIP_RY = 12;         // bytes 12-13
 
 The decode function (`src/decoder.cpp`) does:
 
-1. **Validation** — check minimum length (4 bytes header, 14 bytes payload)
-2. **Command check** — only decode command 0x20 (input reports)
-3. **Sequence extraction** — bytes 2-3 as uint16 LE
-4. **Button decoding** — bits → named booleans
-5. **Analog extraction** — triggers as uint16 LE 0-1023, sticks as sint16 LE
-6. **JSON serialization** — via nlohmann_json
+1. **Validation**: check minimum length (4 bytes header, 14 bytes payload)
+2. **Command check**: only decode command 0x20 (input reports)
+3. **Sequence extraction**: bytes 2-3 as uint16 LE
+4. **Button decoding**: bits → named booleans
+5. **Analog extraction**: triggers as uint16 LE 0-1023, sticks as sint16 LE
+6. **JSON serialization**: via nlohmann_json
 
 ```cpp
 std::optional<GipReport> GipDecoder::decode(const uint8_t* data, size_t len) const {
@@ -356,7 +344,7 @@ std::optional<GipReport> GipDecoder::decode(const uint8_t* data, size_t len) con
 
 **Why manual byte extraction instead of `memcpy`?** Manual extraction is portable (no endianness issues if done carefully), and compilers optimize it to the same assembly as `memcpy` anyway.
 
-### Step 11: The fmt/std::format Gotcha
+### Step 11: fmt and std::format
 
 Our first approach used `std::format` for JSON generation:
 
@@ -385,11 +373,10 @@ return nlohmann::json{
 
 **Lesson**: When the format string becomes unreadable, switch to a proper serializer.
 
----
 
-## Part 4: The USB Probe
+## 4. USB probes
 
-### Step 12: The First libusb Probe
+### Step 12: First libusb probe
 
 This is the "Hello World" of USB device control. The flow:
 
@@ -406,7 +393,7 @@ This is the "Hello World" of USB device control. The flow:
 
 **Why unbind via sysfs?** The xpad driver has claimed the interface. libusb can't claim it until the kernel driver releases it. `libusb_detach_kernel_driver()` does the same thing internally, but doing it explicitly via sysfs gives us more control.
 
-**Why claim interface 0 and not interface 1?** Interface 0 is the gamepad interface with the interrupt endpoints. Interface 1 is audio — we don't need it yet.
+**Why claim interface 0 and not interface 1?** Interface 0 is the gamepad interface with the interrupt endpoints. Interface 1 is audio: we don't need it yet.
 
 ```cpp
 // The unbind function
@@ -425,7 +412,7 @@ static bool unbind_xpad() {
 
 You find this from `lsusb -t` output: `Port 001: Dev 007, If 0`.
 
-### Step 13: First Run — The 8-Byte Mystery
+### Step 13: First run and the 8-byte response
 
 ```bash
 sudo ./build/xpad-gip
@@ -442,7 +429,7 @@ Output:
 
 The first byte `0x03` is NOT in the kernel's command table. `xpadone_process_packet()` only handles `0x20` (input reports) and `0x07` (guide button). Command `0x03` is silently dropped by the kernel.
 
-After this single 8-byte message, the controller goes silent — subsequent reads time out.
+After this single 8-byte message, the controller goes silent: subsequent reads time out.
 
 **Hypothesis**: This 0x03 message is an "announce" or "device present" status. The controller is telling us it's alive but needs an initialization handshake before it starts streaming input reports.
 
@@ -458,7 +445,7 @@ https://github.com/torvalds/linux/blob/master/drivers/input/joystick/xpad.c
 
 Key functions we studied:
 
-**`xpadone_process_packet()`** — The Xbox One packet handler:
+**`xpadone_process_packet()`**: The Xbox One packet handler:
 ```c
 static void xpadone_process_packet(struct usb_xpad *xpad, u16 cmd, unsigned char *data) {
     switch (data[0]) {
@@ -472,7 +459,7 @@ static void xpadone_process_packet(struct usb_xpad *xpad, u16 cmd, unsigned char
 }
 ```
 
-**`xpad_irq_in()`** — The USB completion callback:
+**`xpad_irq_in()`**: The USB completion callback:
 ```c
 static void xpad_irq_in(struct urb *urb) {
     // ...error checking...
@@ -528,7 +515,7 @@ libusb_interrupt_transfer(handle, EP_OUT, GIP_POWER_ON, 5, &transferred, TIMEOUT
 
 The OUT transfer succeeded (5 bytes sent), but no input reports arrived. The controller still only sent the single 0x03 status message.
 
-### Step 17: The Identify Breakthrough
+### Step 17: Identify response
 
 We tried other GIP commands. The identify command (0x04) worked:
 
@@ -536,24 +523,24 @@ We tried other GIP commands. The identify command (0x04) worked:
 const uint8_t IDENTIFY[] = {0x04, 0x20, 0x00, 0x10, 0x00};
 ```
 
-Response — a 64-byte descriptor stream spread across 10 packets:
+Response: a 64-byte descriptor stream spread across 10 packets:
 
 ```
-Packet 0-3:  04 f0 <seq> <...>  — Hardware descriptor (64 bytes, repeated)
-Packet 4:    04 a0 <seq> <...>  — String: "Windows.Xbox.Input.Gamepad"
-Packet 5:    04 a0 <seq> <...>  — Auth/encrypted data
-Packet 6-9:  04 b0 <seq> <...>  — More descriptor data
-Packet 10:   04 a0 <seq> <00> dd 01  — Trailer
+Packet 0-3:  04 f0 <seq> <...> : Hardware descriptor (64 bytes, repeated)
+Packet 4:    04 a0 <seq> <...> : String: "Windows.Xbox.Input.Gamepad"
+Packet 5:    04 a0 <seq> <...> : Auth/encrypted data
+Packet 6-9:  04 b0 <seq> <...> : More descriptor data
+Packet 10:   04 a0 <seq> <00> dd 01 : Trailer
 ```
 
-**What is "Windows.Xbox.Input.Gamepad"?** This is a device interface GUID string. On Windows, it identifies the controller to the DirectInput/XInput API. On Linux, the kernel doesn't use it — but it confirms the identify command is working correctly.
+**What is "Windows.Xbox.Input.Gamepad"?** This is a device interface GUID string. On Windows, it identifies the controller to the DirectInput/XInput API. On Linux, the kernel doesn't use it: but it confirms the identify command is working correctly.
 
 The identify response tells us:
 - The controller is a Xbox One-compatible gamepad
 - It has hardware/firmware info in the descriptor
 - It has authentication data (packet 5 is likely encrypted)
 
-### Step 18: The Endpoint Swapping Mystery
+### Step 18: Endpoint direction correction
 
 While reading the kernel source, we found this:
 
@@ -569,8 +556,8 @@ The USB descriptor has:
 - **endpoint[0]**: 0x81 IN (bit 7 = 1 = IN, endpoint number 1)
 - **endpoint[1]**: 0x01 OUT (bit 7 = 0 = OUT, endpoint number 1)
 
-For non-Xbox-One: `ep_out = endpoint[1]` (OUT), `ep_in = endpoint[0]` (IN) — correct.
-For Xbox One: `ep_out = endpoint[0]` (0x81 = IN), `ep_in = endpoint[1]` (0x01 = OUT) — looks wrong!
+For non-Xbox-One: `ep_out = endpoint[1]` (OUT), `ep_in = endpoint[0]` (IN): correct.
+For Xbox One: `ep_out = endpoint[0]` (0x81 = IN), `ep_in = endpoint[1]` (0x01 = OUT): looks wrong!
 
 But the kernel uses `usb_sndintpipe()` and `usb_rcvintpipe()` which **override the direction**:
 
@@ -580,15 +567,14 @@ usb_sndintpipe(udev, ep_irq_out->bEndpointAddress)
 
 `usb_sndintpipe()` extracts only the **endpoint number** (lower 4 bits) from the address, discarding the direction bit. It then creates a SEND (OUT) pipe. So both 0x81 and 0x01 result in endpoint number 1 with OUT direction.
 
-The "swapping" is actually just about which descriptor index provides the endpoint number — the direction is always determined by the pipe type macro, not the descriptor.
+The apparent swap comes from the descriptor index used to obtain the endpoint number. Direction comes from the pipe type macro.
 
 **For libusb**: We should use the correct direction explicitly: EP 0x01 for OUT, EP 0x81 for IN. Which is exactly what we're doing.
 
----
 
-## Part 5: Current State — The Init Problem
+## 5. Initialisation problem
 
-### Step 19: What We Know vs. What We Don't
+### Step 19: Known facts and open questions
 
 **Confirmed:**
 - Controller VID/PID: 0x03f0:0x07a0 ✓
@@ -615,19 +601,18 @@ The "swapping" is actually just about which descriptor index provides the endpoi
 
 ### Step 21: Next Debugging Steps
 
-1. **Capture USB traffic with usbmon** — the definitive way to see what the kernel sends
-2. **Try all init packet variants** — send each packet in the init table individually
-3. **Try the old xbox.go init** — `write(0x05, 0x20)` (just 2 bytes, no length/sequence)
-4. **Try responding to 0x03 with ACK** — send `01 20 <seq> 10 00`
-5. **Bind xpad + observe** — let the kernel do its full init, then unbind and read via libusb
+1. **Capture USB traffic with usbmon**: the definitive way to see what the kernel sends
+2. **Try all init packet variants**: send each packet in the init table individually
+3. **Try the old xbox.go init**: `write(0x05, 0x20)` (just 2 bytes, no length/sequence)
+4. **Try responding to 0x03 with ACK**: send `01 20 <seq> 10 00`
+5. **Bind xpad + observe**: let the kernel do its full init, then unbind and read via libusb
 
----
 
-## Part 6: The Breakthrough — What xone Actually Does
+## 6. xone behaviour from usbmon captures
 
-### Step 22: Installing a Driver That Works
+### Step 22: Installing xone-wired
 
-After weeks of hitting the init wall, we decided to install `xone` — a third-party Xbox One driver from the AUR. If it works, we can capture its USB traffic and replicate it. If it doesn't, back to the drawing board.
+After weeks of hitting the init wall, we decided to install `xone`: a third-party Xbox One driver from the AUR. If it works, we can capture its USB traffic and replicate it. If it doesn't, back to the drawing board.
 
 ```bash
 yay -S xone-dkms-git
@@ -641,11 +626,11 @@ echo "03f0 07a0" | sudo tee /sys/bus/usb/drivers/xone-wired/new_id
 
 This writes the VID:PID pair to the driver's `new_id` sysfs file, which tells the USB subsystem "this driver can now handle this device." On the next re-plug, xone claims the controller.
 
-We tested with evtest — and it worked. Thousands of input events streamed at 250 Hz. So xone successfully authenticated the controller. That meant we could use **usbmon** to capture the exact bytes xone sends and replicate them in our probe.
+We tested with evtest: and it worked. Thousands of input events streamed at 250 Hz. So xone successfully authenticated the controller. That meant we could use **usbmon** to capture the exact bytes xone sends and replicate them in our probe.
 
-### Step 23: Capturing the Conversation with usbmon
+### Step 23: Capturing transfers with usbmon
 
-usbmon is the kernel's built-in USB traffic sniffer. It's like tcpdump for USB — every packet that crosses the wire gets logged with a timestamp, direction, device address, and raw hex dump.
+usbmon is the kernel's built-in USB traffic sniffer. It's like tcpdump for USB: every packet that crosses the wire gets logged with a timestamp, direction, device address, and raw hex dump.
 
 ```bash
 # Load usbmon (built as module in most distros)
@@ -675,11 +660,11 @@ Breaking this down:
 - `Io:023:01`: Interrupt OUT, bus 023, device 1, endpoint 1
 - `-115`: URB status (-115 = EINPROGRESS, 0 = success)
 - `5`: Data length
-- `1e200501 04`: Hex dump (but note — usbmon splits it into 4-byte groups: `1e20 0501 04`)
+- `1e200501 04`: Hex dump (but note: usbmon splits it into 4-byte groups: `1e20 0501 04`)
 
 Reading usbmon output is a skill. At first glance, it's just hex noise. But as you line up packets with known events, patterns emerge.
 
-### Step 24: The First Shock — This Is NOT the Protocol We Thought
+### Step 24: Initial protocol assumption was wrong
 
 When we decoded the first few packets from the capture, we immediately saw something strange. The packets didn't match the 4-byte GIP header format we'd been using.
 
@@ -698,7 +683,7 @@ Our 4-byte header decoder would parse this as:
 
 This was our first "oh s**t" moment. We had to throw out our entire header decoder and start fresh.
 
-### Step 25: Digging Into the xone Source
+### Step 25: Reading the xone source
 
 xone is open source on GitHub. We pulled the source to understand the real GIP protocol:
 
@@ -770,11 +755,11 @@ The options byte's upper nibble contains protocol flags. We had been using only 
 | 6 | `GIP_OPT_CHUNK_START` | `0x40` | First chunk of a multi-packet message |
 | 7 | `GIP_OPT_CHUNK` | `0x80` | This is part of a chunked transfer |
 
-The lower nibble encodes client_id (0-15). The AUTH bus uses client 0, which is why all our packets have even hex values in the options byte (0x20, 0x30, 0xF0 — all have low nibble = 0).
+The lower nibble encodes client_id (0-15). The AUTH bus uses client 0, which is why all our packets have even hex values in the options byte (0x20, 0x30, 0xF0: all have low nibble = 0).
 
 When both `CHUNK` and `CHUNK_START` are set (0xC0 with client 0), it means "this is the first chunk of a multi-packet transfer." Controller responses without either flag mean "this is the last (or only) packet."
 
-### Step 27: Discovering the MTU and GIP Chunking
+### Step 27: MTU and GIP chunking
 
 As we decoded more packets, we hit a puzzle: some AUTH messages (like HOST_SECRET) are 274 bytes, but no single USB packet in the capture exceeds 64 bytes. How?
 
@@ -813,7 +798,7 @@ OUT complete: 06 a0 09 00 92 02 [empty, offset=274]         → completion
 
 (LEB128 parsing: `92 02` = 0x12 | 0x02<<7 = 274. `00 3a` = 0x3a = 58. etc.)
 
-### Step 28: The ACK Protocol — The Critical Missing Piece
+### Step 28: ACK protocol
 
 After decoding the AUTH flow, we noticed something we'd been missing entirely. Between every pair of AUTH packets, there's a RUMBLE ACK (0x01):
 
@@ -847,7 +832,7 @@ From the capture:
 
 **This was almost certainly why all our earlier probes failed.** We'd receive the HELLO ACK from the controller, never ACK it back, and the controller would wait forever for its ACK before sending CLIENT_HELLO. The protocol was stalled at step 4 because we never completed step 4.5.
 
-### Step 29: Reconstructing the Complete Auth Flow
+### Step 29: Reconstructed auth flow
 
 Armed with the correct GIP header, chunking, and ACK protocol, we decoded the entire authentication handshake from the 875-line usbmon capture. Here's the complete flow:
 
@@ -927,9 +912,9 @@ HOST xpad-gip                  CONTROLLER (HyperX)
 
 The entire handshake exchanges about 20 packets back and forth. Each controller response requires a GIP ACK before the protocol continues.
 
-### Step 30: Inside the AUTH Packet Structure
+### Step 30: AUTH packet structure
 
-Each AUTH message has a layered structure. It's not just a flat payload — there's an AUTH handshake header, an optional data header, the actual data, and (for host sends only) an 8-byte trailer:
+Each AUTH message is layered. The layout is:
 
 ```
 [GIP Header]
@@ -962,7 +947,7 @@ Why the trailer? It's padding or authentication data. On the host side, we alway
 - Controller responses: transcript adds bytes `[6..]` (no trailer to exclude)
 - Requests: no transcript update (they carry no data, just a header and trailer)
 
-### Step 31: The Crypto — RSA Key Transport and PRF
+### Step 31: RSA key transport and PRF
 
 The cryptographic layer follows a TLS 1.0/1.1-like key derivation:
 
@@ -972,7 +957,7 @@ The controller's certificate (~760 bytes) contains a DER-encoded RSA SubjectPubl
 OpenSSL's `d2i_RSA_PUBKEY_bio` parses this directly (with deprecation warnings on OpenSSL 3.x, which we suppress with pragmas).
 
 **RSA Key Transport (NOT ECDHE)**:
-This is the same mechanism as old TLS_RSA cipher suites — the client generates a random Pre-Master Secret and encrypts it with the server's RSA public key. The controller's RSA-2048 key provides authentication (we trust the controller because it possesses the corresponding private key), and the random PMS provides secrecy. But there's no forward secrecy: if the controller's private key were ever compromised, past session keys could be recovered. ECDHE would provide forward secrecy; this handshake does not use it.
+This is the same mechanism as old TLS_RSA cipher suites: the client generates a random Pre-Master Secret and encrypts it with the server's RSA public key. The controller's RSA-2048 key provides authentication (we trust the controller because it possesses the corresponding private key), and the random PMS provides secrecy. But there's no forward secrecy: if the controller's private key were ever compromised, past session keys could be recovered. ECDHE would provide forward secrecy; this handshake does not use it.
 
 **PMS Encryption**:
 Generate 48 random bytes for the Pre-Master Secret, encrypt with the controller's public key:
@@ -998,33 +983,33 @@ Device Finished = P_hash(MS, "Device Finished", SHA256(transcript)) → 32B
 
 The `label` arguments ("Master Secret", "Host Finished", "Device Finished") are TLS conventions. The same labels appear in the TLS 1.0 RFC for the PRF, which confirms this is a standard TLS-derived key derivation.
 
-### Step 32: The Transcript — Why It Must Be Exactly Right
+### Step 32: Transcript requirements
 
 The transcript is a SHA-256 hash of every AUTH message exchanged during the handshake. Both sides independently compute it and include their finished message.
 
 If even ONE BYTE of the transcript differs between host and controller, the finished messages won't match and authentication fails.
 
 **Rules for transcript accumulation**:
-1. Host sends (auth_send_pkt): add `data_hdr(4) + actual_data` — skip auth_hdr(6), exclude trailer(8)
-2. Controller responses: add everything after auth_hdr(6) — there's no trailer to exclude
-3. Requests (auth_request_pkt): DO NOT add — they carry no actual data
+1. Host sends (auth_send_pkt): add `data_hdr(4) + actual_data`: skip auth_hdr(6), exclude trailer(8)
+2. Controller responses: add everything after auth_hdr(6): there's no trailer to exclude
+3. Requests (auth_request_pkt): DO NOT add: they carry no actual data
 
 The tricky part is knowing how much to add for each direction. For host sends, the `data_len` field in the auth header gives the exact number of bytes (which equals data_hdr + data). For controller responses, the auth header gives the response length, and we add everything after the 6-byte header.
 
-### Step 33: Building the Probe — A Layered Design
+### Step 33: Probe structure
 
 With all these discoveries, we rewrote `probe_iface1.cpp` with a proper layered architecture:
 
 ```
-Layer 0: USB — libusb interrupt transfers (EP 0x81 IN, EP 0x01 OUT)
+Layer 0: USB: libusb interrupt transfers (EP 0x81 IN, EP 0x01 OUT)
   ↓
-Layer 1: GIP Transport — LEB128 encoding, chunked send/receive, ACK handling
+Layer 1: GIP Transport: LEB128 encoding, chunked send/receive, ACK handling
   ↓
-Layer 2: AUTH Handshake — packet construction, state flow, transcript
+Layer 2: AUTH Handshake: packet construction, state flow, transcript
   ↓  
-Layer 3: Crypto — SHA-256, HMAC, PRF, RSA encryption
+Layer 3: Crypto: SHA-256, HMAC, PRF, RSA encryption
   ↓
-Layer 4: Application — 0x20 input report streaming
+Layer 4: Application: 0x20 input report streaming
 ```
 
 **GIP Transport Layer**:
@@ -1076,32 +1061,35 @@ vector<uint8_t> read_chunked(max_polls, add_to_transcript) {
 }
 ```
 
-### Step 34: The Current State — What Works and What's Blocked
+### Step 34: Auth probe state at that point
 
 As of this writing, the probe implements the complete GIP transport and AUTH handshake layers with:
 
-- ✅ Correct LEB128 GIP header encoding
-- ✅ GIP chunking with proper MTU, offsets, empty completion
-- ✅ GIP ACK responses after every received auth packet
-- ✅ AUTH packet construction (sends + requests)
-- ✅ Transcript accumulation (send and receive)
-- ✅ RSA key extraction from certificate
-- ✅ RSA encryption of PMS with PKCS#1 v1.5
-- ✅ SHA-256, HMAC, PRF implementation
-- ✅ Master Secret derivation
-- ✅ Host Finished computation
+Completed at that point:
 
-**What we're currently blocked on:**
-- 🔄 Testing — we need to run the probe against the live controller to see if the handshake completes
-- 🔄 CLIENT_FINISH verification — if our transcript is correct, the Device Finished hash from the controller should match our computation
-- 🔄 CONTROL_COMPLETE transition — after sending this, the controller should start sending 0x20 input reports
+- Correct LEB128 GIP header encoding
+- GIP chunking with proper MTU, offsets, and empty completion
+- GIP ACK responses after every received auth packet
+- AUTH packet construction (sends and requests)
+- Transcript accumulation (send and receive)
+- RSA key extraction from the certificate
+- RSA encryption of the PMS with PKCS#1 v1.5
+- SHA-256, HMAC, and PRF implementation
+- Master Secret derivation
+- Host Finished computation
+
+Blocked at that point:
+
+- Live testing of the probe against the controller to check whether the handshake completed
+- CLIENT_FINISH verification by comparing the controller Device Finished hash with our computation
+- CONTROL_COMPLETE transition and the expected start of 0x20 input reports
 
 The open questions:
 1. **Is our ACK payload format exactly right?** The ACK's 9-byte payload has non-zero bytes in positions 7-8 (e.g., `a3 00`, `20 00`) that we don't fully understand. We're sending zeros there.
 2. **Does our chunk offset accumulation handle all cases?** The controller's chunks might use different offset semantics than we expect.
 3. **Is the transcript byte-for-byte correct?** One wrong byte and the Device Finished check will fail.
 
-### Step 35: Critical Lessons from the Auth Journey
+### Step 35: Auth lessons
 
 1. **The kernel's xpad driver is a simplified implementation.** It uses a 4-byte header format that works for simple commands but doesn't support the full GIP protocol. xone implements the real protocol with LEB128, chunking, and the full AUTH handshake.
 
@@ -1115,13 +1103,12 @@ The open questions:
 
 6. **Transcript is the single source of truth for auth verification.** Both sides must compute the exact same SHA-256 hash of the conversation. One byte off and the handshake fails with a finish mismatch.
 
----
 
-## Part 7: Code Walkthrough — The Original Components
+## 7. Original code components
 
 > **Note**: The GIP header format described in this section uses the early 4-byte approximation. See Part 6 for the corrected LEB128-based protocol. The button bitmasks and input report format are still accurate.
 
-### Step 36: decoder.h — Constants and Structures
+### Step 36: decoder.h: constants and structures
 
 ```
 File: include/xpad-gip/decoder.h
@@ -1161,7 +1148,7 @@ static float stick_norm(int16_t raw) { return raw / 32767.0f; }
 ```
 These are `static` because they don't need the decoder instance. They're pure functions of the input value.
 
-### Step 37: decoder.cpp — The Bit-Level Parsing
+### Step 37: decoder.cpp: parsing
 
 ```
 File: src/decoder.cpp
@@ -1198,11 +1185,11 @@ if (payload_len < 14)                         // 3. Complete controller state
 
 Each check is progressive. First: is this even a valid packet? Second: is it the type we care about? Third: does it have all the fields we need?
 
-### Step 38: main.cpp — The USB Probe
+### Step 38: main.cpp: USB probe
 
 ```
 File: src/main.cpp
-Purpose: Entry point — unbind xpad, init libusb, open device, read one packet, decode.
+Purpose: Entry point: unbind xpad, init libusb, open device, read one packet, decode.
 ```
 
 **Error handling strategy:** Print descriptive error messages with `fmt::println(stderr, ...)` and return non-zero. The calling user sees exactly what failed and why.
@@ -1221,7 +1208,7 @@ static bool unbind_xpad() {
 }
 ```
 
-`ENOENT` = "No such file or directory" — the unbind file itself doesn't exist, meaning the xpad driver isn't loaded or didn't bind. That's fine.
+`ENOENT` = "No such file or directory": the unbind file itself doesn't exist, meaning the xpad driver isn't loaded or didn't bind. That's fine.
 
 **The read loop:**
 ```cpp
@@ -1256,26 +1243,25 @@ cmake -B build && cmake --build build
 g++ -std=c++20 -Iinclude -o /tmp/test src/probe_test.cpp -lusb-1.0 -lfmt
 ```
 
----
 
-## Part 8: Under the Hood — Key Technical Details
+## 8. Technical details
 
-### Step 40: Why This Isn't HID
+### Step 40: Why the protocol is not HID
 
 Most input devices (keyboards, mice, gamepads) use the **HID protocol** (Human Interface Device). HID devices have:
 - A well-defined report descriptor that describes each button, axis, and hat
 - The `usbhid` kernel driver reads and parses these reports
 - Applications use the `hidraw` or `evdev` interface
 
-Our controller is **vendor-specific class**, NOT HID. This means:
+The controller uses the vendor-specific class:
 - Class = 255 (vendor-specific), subclass = 71, protocol = 208
 - The xpad driver claims it via `XPAD_XBOXONE_VENDOR_PROTOCOL()` match
-- No HID report descriptor exists — the protocol is undocumented (reverse-engineered)
+- No HID report descriptor exists: the protocol is undocumented (reverse-engineered)
 - No hidraw device is created
 
-**Impact**: We must use libusb (raw USB) instead of hidraw. This is actually better for our purposes — we get the raw GIP packets without any HID parsing layer.
+Userspace access therefore uses libusb on the raw USB endpoints. That also gives direct access to GIP packets without HID report parsing.
 
-### Step 41: USB Polling Intervals
+### Step 41: USB polling intervals
 
 The `bInterval` field in the endpoint descriptor controls how often the host polls the device:
 
@@ -1299,9 +1285,9 @@ When we timestamp in `xpad_irq_in`, the time includes:
 - The polling delay (0-4ms)
 - The kernel interrupt handler (sub-microsecond)
 
-The interesting measurement is the delta between the kprobe timestamp and the userspace `clock_gettime()` timestamp. This tells us the kernel→userspace delivery latency.
+The measurement is the delta between the kprobe timestamp and the userspace `clock_gettime()` timestamp. That delta is the kernel-to-userspace delivery latency.
 
-### Step 42: The Interrupt Transfer Anatomy
+### Step 42: Interrupt transfers
 
 When you call `libusb_interrupt_transfer()`:
 
@@ -1321,7 +1307,7 @@ When you call `libusb_interrupt_transfer()`:
 
 **Key takeaway**: There's a LOT of layers between the hardware and your C++ code. Each one adds microseconds. eBPF on `xpad_irq_in` (step 8) gives us the kernel entry point. Comparing with step 11 gives us the total latency.
 
-### Step 43: Memory and Performance Considerations
+### Step 43: Memory and performance
 
 **Why DMA-coherent buffers?** The kernel driver uses `usb_alloc_coherent()` for its URB buffers. This allocates memory that the USB controller can access directly via DMA. No cache flushing needed, but allocation is expensive (must be physically contiguous).
 
@@ -1331,18 +1317,17 @@ libusb uses **userspace buffers** passed via `libusb_interrupt_transfer()`. The 
 
 **For Phase 3 (eBPF):** We'll create a BPF map (keyed by GIP sequence number) that stores kernel timestamps. Userspace reads the map after each `libusb_interrupt_transfer()` returns and computes the delta. Map contention should be minimal since we're single-threaded reading from one device.
 
----
 
-## Part 9: The Road Ahead
+## 9. Future work
 
 ### Phase 1B: Running the Auth Probe
 
 The immediate next step is to test `probe_iface1.cpp` against the live controller:
 
-1. **Build and run** `xpad-gip-iface1` — see if the handshake progresses past each stage
+1. **Build and run** `xpad-gip-iface1`: see if the handshake progresses past each stage
 2. **If the probe stalls**, capture with usbmon to compare our bytes against xone's
-3. **Verify transcript correctness** — if CLIENT_FINISH mismatches, our transcript calculation is off
-4. **If 0x20 reports arrive**, celebrate — then build the uinput layer
+3. **Verify transcript correctness**: if CLIENT_FINISH mismatches, our transcript calculation is off
+4. **If 0x20 reports arrive**, celebrate: then build the uinput layer
 
 ### Phase 2: uinput Virtual Device
 
@@ -1422,11 +1407,10 @@ uint8_t rumble[] = {0x09, 0x00, seq, 0x10, 0x00, left_motor, right_motor, 0x00, 
 libusb_interrupt_transfer(handle, EP_OUT, rumble, sizeof(rumble), &t, TIMEOUT);
 ```
 
----
 
 ## Appendices
 
-### A: Quick Reference — USB Detection
+### Appendix A: USB detection commands
 
 ```bash
 # Is it there?
@@ -1445,7 +1429,7 @@ cat /proc/bus/input/devices | grep -A 10 'Gladiate'
 lsmod | grep xpad
 ```
 
-### B: Quick Reference — Driver Management
+### Appendix B: Driver management commands
 
 ```bash
 # Unbind
@@ -1461,7 +1445,7 @@ ls -l /sys/bus/usb/devices/1-1:1.0/driver
 lsusb -d 03f0:07a0
 ```
 
-### C: Quick Reference — GIP Protocol
+### Appendix C: GIP protocol reference
 
 > **⚠️ Two header formats exist**: The kernel's `xpad.c` uses a simplified 4-byte header (below) for basic commands. The full GIP protocol (used by `xone` and required for auth) uses a LEB128-based variable-length header. See Part 6 for the full protocol.
 
@@ -1545,34 +1529,33 @@ The xpad driver at `drivers/input/joystick/xpad.c`:
 
 | Term | What it means |
 |------|---------------|
-| **VID/PID** | Vendor ID / Product ID — USB device identifiers (0x03f0:0x07a0) |
+| **VID/PID** | Vendor ID / Product ID: USB device identifiers (0x03f0:0x07a0) |
 | **XTYPE** | Controller type in the xpad driver (XTYPE_XBOXONE = 3) |
-| **GIP** | Game Input Protocol — Microsoft's protocol for Xbox One controllers |
+| **GIP** | Game Input Protocol: Microsoft's protocol for Xbox One controllers |
 | **GIP_PL_LEN** | Macro encoding payload length in the GIP header (old 4-byte format) |
-| **LEB128** | Little-Endian Base 128 — variable-length integer encoding used by GIP |
-| **MTU** | Maximum Transmission Unit — 58 bytes for GIP payloads |
+| **LEB128** | Little-Endian Base 128: variable-length integer encoding used by GIP |
+| **MTU** | Maximum Transmission Unit: 58 bytes for GIP payloads |
 | **bInterval** | USB polling interval in the endpoint descriptor |
-| **PMS** | Pre-Master Secret — 48 random bytes used for key derivation |
-| **PRF** | Pseudo-Random Function — HMAC-SHA256 based key derivation (TLS-style) |
+| **PMS** | Pre-Master Secret: 48 random bytes used for key derivation |
+| **PRF** | Pseudo-Random Function: HMAC-SHA256 based key derivation (TLS-style) |
 | **Transcript** | SHA-256 hash of all auth messages exchanged during handshake |
-| **SPKI** | SubjectPublicKeyInfo — DER-encoded RSA public key from certificate |
+| **SPKI** | SubjectPublicKeyInfo: DER-encoded RSA public key from certificate |
 | **xone** | Third-party Linux driver for Xbox One controllers (AUR: xone-dkms-git) |
 | **usbmon** | Kernel USB traffic sniffer (like tcpdump for USB) |
-| **kprobe** | Kernel function instrumentation — runs BPF code at function entry |
-| **URB** | USB Request Block — kernel structure for USB I/O |
+| **kprobe** | Kernel function instrumentation: runs BPF code at function entry |
+| **URB** | USB Request Block: kernel structure for USB I/O |
 | **uinput** | Kernel module for creating virtual input devices from userspace |
 | **evdev** | Event device interface (\(/dev/input/eventX\)) |
-| **DMA** | Direct Memory Access — hardware bypasses CPU for data transfer |
-| **CO-RE** | BPF Compile Once, Run Everywhere — portable BPF |
-| **BTF** | BPF Type Format — kernel type descriptions for CO-RE |
+| **DMA** | Direct Memory Access: hardware bypasses CPU for data transfer |
+| **CO-RE** | BPF Compile Once, Run Everywhere: portable BPF |
+| **BTF** | BPF Type Format: kernel type descriptions for CO-RE |
 
----
 
-## Part 10: Into the Fire — The Auth Probe Goes Live
+## 10. Auth probe runs
 
-### Step 43: The First Run — GIP Header Padding Decapitation
+### Step 52: First run: GIP header padding bug
 
-With the probe code assembled (transport, auth, crypto), we ran it for the first time against the live controller. The handshake got past HELLO and CLIENT_HELLO — then crashed at HOST_SECRET.
+With the probe code assembled (transport, auth, crypto), we ran it for the first time against the live controller. The handshake got past HELLO and CLIENT_HELLO: then crashed at HOST_SECRET.
 
 The symptom: an `std::nullopt` returned from `read_chunked` during the ACK wait for HOST_SECRET's second chunk. The GIP header parser was failing on seemingly valid packets.
 
@@ -1599,7 +1582,7 @@ A header with: cmd=0x06, opts=0x30, seq=0x43, len=0x3a (58), chunked with offset
 06 30 43 3a 00 00
 cmd opts seq len   off pad
 ```
-Total header bytes = 6 (even, but we DON'T pad). The chunk payload starts at byte 6. But wait — the LEB128(len) = `3a` is 1 byte. Then LEB128(off=0) = `00` is 1 byte. That's 3 + 1 + 1 = 5 bytes, odd, so pad at end → 6 bytes. Looks OK for len=58.
+Total header bytes = 6 (even, but we DON'T pad). The chunk payload starts at byte 6. But wait: the LEB128(len) = `3a` is 1 byte. Then LEB128(off=0) = `00` is 1 byte. That's 3 + 1 + 1 = 5 bytes, odd, so pad at end → 6 bytes. Looks OK for len=58.
 
 **But for len=0x92 0x02 (274):**
 ```
@@ -1615,9 +1598,7 @@ Our old way: 06 30 43 92 02 00 00
              extended len  pad inserted here
              (92 | 0x80) = 92 82, then 00
 ```
-xone sees length bytes 3+4+5 = `92 82 00` = 0x12 | 0x02<<7 | 0x00<<14 = 274? No, `92 82 00` = byte 0: 0x12 with continuation, byte 1: 0x02 with continuation, byte 2: 0x00 without continuation = (0x12 | 0x02<<7 | 0x00<<14) = 146 + 256 = ... wait let me recalculate.
-
-Actually the LEB128 encoding of 274 is:
+I initially decoded the length bytes incorrectly. Recalculating from the standard form: the LEB128 encoding of 274 is:
 - 274 & 0x7f = 0x12, with continuation (274 > 127) → 0x92
 - 274 >> 7 = 2, 2 & 0x7f = 0x02, NO continuation (2 <= 127) → 0x02
 - So `92 02` is standard LEB128 for 274.
@@ -1649,15 +1630,15 @@ if (chunked) {
 }
 ```
 
-### Step 44: Auth Success — The First Verified CLIENT_FINISH
+### Step 53: First verified CLIENT_FINISH
 
 After fixing the padding, the entire auth handshake flew through:
 
 ```
 HOST_HELLO        → ✓ (controller responds with auth ACK)
 CLIENT_HELLO      → ✓ (80 bytes, 2 chunks)
-CERTIFICATE       → ✓ (825 bytes, 17 chunks — full RSA cert)
-HOST_SECRET       → ✓ (274 bytes, 5 chunks — encrypted PMS)
+CERTIFICATE       → ✓ (825 bytes, 17 chunks: full RSA cert)
+HOST_SECRET       → ✓ (274 bytes, 5 chunks: encrypted PMS)
 HOST_FINISH       → ✓ (verified)
 CLIENT_FINISH     → ✓ (74 bytes, 2 chunks)
 ```
@@ -1670,25 +1651,25 @@ When we saw:
 *** CLIENT_FINISH VERIFIED! AUTH SUCCESS! ***
 ```
 
-It meant our transcript, our SHA-256, our HMAC, our PRF — all byte-for-byte correct against the controller's computation. This was the hardest part of the project.
+It meant our transcript, our SHA-256, our HMAC, our PRF: all byte-for-byte correct against the controller's computation. This was the hardest part of the project.
 
 The derived session key:
 ```
 Session key: afd5c0df2dcac165ab3154deab381ec8
 ```
 
-This is a 16-byte AES key from PRF with label `"EXPORTER DAWN data channel session key for controller"` and seed `host_random || client_random`. The key is derived but never used — xone's wired transport doesn't have a `set_encryption_key` callback, meaning the controller sends plaintext over USB even after auth.
+This is a 16-byte AES key from PRF with label `"EXPORTER DAWN data channel session key for controller"` and seed `host_random || client_random`. The key is derived but never used: xone's wired transport doesn't have a `set_encryption_key` callback, meaning the controller sends plaintext over USB even after auth.
 
-### Step 45: The Transcript Bug — CLIENT_FINISH Ordering
+### Step 54: CLIENT_FINISH transcript ordering bug
 
 But the first time we tried, CLIENT_FINISH failed. The debug output showed the transcript SHA-256 values diverging between host and controller. After hours of comparison against xone's usbmon output, we found the issue:
 
 **xone adds CLIENT_FINISH to the transcript AFTER verifying it, not before.**
 
-Our original code called `read_auth_response(0x08, true)` — the `true` meant "add to transcript." But xone's auth state machine processes CLIENT_FINISH in `work_complete`:
+Our original code called `read_auth_response(0x08, true)`: the `true` meant "add to transcript." But xone's auth state machine processes CLIENT_FINISH in `work_complete`:
 
 ```c
-// xone auth.c — pseudocode flow:
+// xone auth.c: pseudocode flow:
 gip_auth_handle_pkt_finish:
     verify_finish(client->auth, pkt->data, pkt->len);
     schedule_work(work_complete);
@@ -1700,9 +1681,9 @@ work_complete:
     // CLIENT_FINISH added to transcript HERE, after everything
 ```
 
-The fix: use `read_auth_response(0x08, false)` — skip transcript for CLIENT_FINISH receive. Add it manually after verification. This matches xone's order: dispatch/verify first, SHA-256 after.
+The fix: use `read_auth_response(0x08, false)`: skip transcript for CLIENT_FINISH receive. Add it manually after verification. This matches xone's order: dispatch/verify first, SHA-256 after.
 
-### Step 46: CONTROL_COMPLETE and the 8-Byte Control Packet
+### Step 55: CONTROL_COMPLETE and the 8-byte control packet
 
 After CLIENT_FINISH, the last step is CONTROL_COMPLETE:
 
@@ -1712,14 +1693,14 @@ After CLIENT_FINISH, the last step is CONTROL_COMPLETE:
 
 Breaking this down:
 - `06` = GIP_CMD_AUTHENTICATE
-- `20` = opts 0x20 (INTERNAL, client 0) — note: NO ACK flag
+- `20` = opts 0x20 (INTERNAL, client 0): note: NO ACK flag
 - `0d` = sequence number (current seq after init + auth)
-- `02` = LEB128(2) — 2 bytes of auth payload
+- `02` = LEB128(2): 2 bytes of auth payload
 - `01 00` = auth payload: ctx=0x01 (CONTROL), ctrl=0x00 (DONE)
 
 This is a simple 6-byte packet. No chunking, no data payload. Just the auth handshake header with control context set to DONE. The controller responds with a STATUS (0x03) message and then... silence.
 
-### Step 47: The 0x20 Mystery — Why Reports Stop After Auth
+### Step 56: 0x20 reports stop after auth
 
 After CONTROL_COMPLETE, the controller sends one STATUS packet:
 ```
@@ -1727,7 +1708,7 @@ After CONTROL_COMPLETE, the controller sends one STATUS packet:
 ```
 (Battery status: 0x80 = full?)
 
-Then it goes silent. We waited 60 seconds — nothing but periodic STATUS packets (battery heartbeat). No 0x20 input reports.
+Then it goes silent. We waited 60 seconds: nothing but periodic STATUS packets (battery heartbeat). No 0x20 input reports.
 
 But here's the contradiction: during the **power-on burst**, the controller DOES send 0x20:
 
@@ -1738,39 +1719,40 @@ Power-cycling controller...
   [RX 0x20: 32 bytes of input data!]
 ```
 
-That single 0x20 report arrives right after POWER ON, before any init or auth. The controller is capable of sending 0x20, but chooses not to after we complete the full auth handshake.
+One 0x20 report arrives immediately after POWER ON, before init or auth. After the full auth handshake in userspace, no further 0x20 reports arrived during the tests.
 
-We investigated four hypotheses:
+I investigated four hypotheses:
 
-**Hypothesis 1: RUMBLE triggers input streaming.** In xone's usbmon, the RUMBLE stop command (0x09) is sent during init (right after HOST_HELLO), and the only 0x20 report in the entire capture appears after RUMBLE. We tried RUMBLE at different positions — before HOST_HELLO, after CONTROL_COMPLETE — but always the same result: a single 0x20 burst, then silence.
+**Hypothesis 1: RUMBLE triggers input streaming.** In xone's usbmon, the RUMBLE stop command (0x09) is sent during init (right after HOST_HELLO), and the only 0x20 report in the entire capture appears after RUMBLE. We tried RUMBLE at different positions: before HOST_HELLO, after CONTROL_COMPLETE: but always the same result: a single 0x20 burst, then silence.
 
-**Hypothesis 2: The 0x20 packets are encrypted.** The session key is derived but xone's wired transport has no encryption callback. However, maybe the controller encrypts 0x20 if authentication completed. We checked — the 0x20 packets during the power-on burst have no encryption marker (opts=0x00, plaintext). And our read loop prints ALL incoming data, not just parsed packets — nothing encrypted was arriving.
+**Hypothesis 2: the controller encrypts 0x20 after authentication.** The session key is derived, although xone's wired transport has no encryption callback. I checked the 0x20 packets from the power-on burst: opts was 0x00 and the payloads were plaintext. The read loop also prints raw incoming transfers before parsing. No encrypted packets arrived.
 
 **Hypothesis 3: The 250Hz stream starts much later.** xone's own usbmon capture (168 lines, ~1.6 seconds) shows only one 0x20 report. Maybe the 250Hz stream doesn't start until seconds after the capture ends. We waited 60 seconds. No 0x20.
 
-**Hypothesis 4: Missing IDENTIFY descriptor exchange triggers the stream.** Some controllers might need the ANNOUNCE/IDENTIFY descriptor exchange before 0x20 starts. We tried sending IDENTIFY after POWER ON. The controller responded with a massive descriptor dump (15,480 bytes of firmware/microcode data), completely drowning out the auth handshake. This approach was a dead end.
+**Hypothesis 4: an IDENTIFY descriptor exchange triggers the stream.** Some controllers may need the ANNOUNCE/IDENTIFY exchange before 0x20 starts. I tried sending IDENTIFY after POWER ON. The controller returned a 15,480-byte descriptor dump and the auth handshake did not proceed. I abandoned that approach.
 
-The true reason remains unknown. Our best guess: this specific HyperX controller needs an additional trigger after CONTROL_COMPLETE that isn't documented in xone or the kernel. Possibly a vendor-specific init sequence, a certain GIP firmware command, or a timing-dependent dance we haven't discovered.
+The root cause remains unresolved. The working hypothesis is that this HyperX controller requires an additional trigger after CONTROL_COMPLETE. Candidates include a vendor-specific initialisation command, a firmware command, or a timing condition not represented in xone or the kernel driver.
 
-### Step 48: The Pivot — xone-wired as the Workaround
+### Step 57: Pivot to xone-wired
 
-With the auth handshake proven but 0x20 streaming blocked, we faced a choice:
-1. Keep fighting the 0x20 problem (weeks or months of guesswork)
-2. Pivot to xone-wired and use eBPF for the latency measurement that was the original goal
+Once the auth handshake worked in userspace and 0x20 streaming remained blocked, I had two options:
 
-The project's core technical achievement was always the **userspace GIP auth v1 handshake** — RSA-2048 key transport (PKCS#1 v1.5, same mechanism as TLS_RSA cipher suites), certificate chain verification, PRF session key derivation, and the GIP header padding fix. That's the hard part nobody's done in userspace before.
+1. Continue investigating the 0x20 trigger.
+2. Move the latency work to xone-wired, which already produces the input reports.
 
-For the latency measurement, using xone-wired is actually more representative: the kernel driver is what real games use. Measuring latency through the kernel's input stack (USB interrupt → GIP processing → input subsystem → evdev) is the production path. A userspace libusb path would be an interesting comparison, but the kernel path is what matters for game performance.
+I chose the second option. The userspace work had already produced a complete GIP auth v1 implementation: RSA-2048 key transport using PKCS#1 v1.5, certificate chain verification, PRF session-key derivation, and the GIP header padding correction.
 
-**But xone-wired itself needed a fix**: the installed version (0.5.8) didn't recognize our controller's vendor ID (0x03f0 = HP/HyperX). The device ID table supported Microsoft, Mad Catz, PDP, Hori, Razer, PowerA, and others — but not HP.
+For latency, xone-wired is also the representative path because games receive input through the kernel driver. The measurement then covers USB interrupt handling, GIP processing, the input subsystem, and evdev delivery. A userspace libusb path remains a possible comparison, but it would not measure the path used by applications.
 
-We added the entry:
+The installed xone-wired version (0.5.8) did not recognise the HP/HyperX vendor ID, 0x03f0. Its device table included Microsoft, Mad Catz, PDP, Hori, Razer, and PowerA devices, but not HP.
+
+I added the vendor entry in `transport/wired.c`:
+
 ```c
-// In transport/wired.c:
 { XONE_WIRED_VENDOR(0x03f0) }, /* HP / HyperX */
 ```
 
-Rebuilt the module, replaced the DKMS version, loaded it — and the controller sprang to life:
+I rebuilt the module, replaced the DKMS version, and loaded it. The controller then registered as an input device:
 
 ```
 [03:52:01] input: Microsoft Xbox Controller as .../input/input35
@@ -1788,9 +1770,9 @@ B: FF=107030000 0
 
 Running `evtest` confirmed 250Hz input events streaming through xone-wired.
 
-### Step 49: The USB Port Disaster and Recovery
+### Step 58: USB port incident and recovery
 
-During our experiments, we permanently disabled the USB port by writing `echo 1 > /sys/bus/usb/devices/1-1/port/disable` — which cut power to the USB port at the hub level. The port entry disappeared from the USB tree, and the controller vanished from `lsusb`. Even unplugging and replugging didn't restore it.
+During our experiments, we permanently disabled the USB port by writing `echo 1 > /sys/bus/usb/devices/1-1/port/disable`: which cut power to the USB port at the hub level. The port entry disappeared from the USB tree, and the controller vanished from `lsusb`. Even unplugging and replugging didn't restore it.
 
 The recovery path: the actual port disable sysfs file is at:
 ```
@@ -1800,30 +1782,34 @@ Not the `1-1/port/disable` path we'd been trying. This is because port power con
 
 **Lesson**: USB port power is controlled at the hub level, not the device level. The sysfs path pattern is `usbN-portM/disable` on the hub interface, not on the device.
 
-### Step 50: What We Achieved and What We Didn't
+### Step 59: Results and remaining gaps
 
-**Achieved:**
-- ✅ Complete GIP auth v1 handshake in userspace (RSA-PKCS1v1.5 key transport + PRF)
-- ✅ Byte-for-byte correct GIP header encoding matching xone (LEB128, padding between varints)
-- ✅ Session key derivation (16-byte AES, label-based PRF)
-- ✅ SHA-256 transcript synchronization with controller
-- ✅ CLIENT_FINISH verification (full crypto chain verified)
-- ✅ Power-cycle technique to reset stale controller state
-- ✅ xone-wired patched with HyperX vendor ID support
-- ✅ 250Hz input streaming via xone-wired confirmed
+Completed:
 
-**Not achieved:**
-- ❌ 0x20 input reports after CONTROL_COMPLETE in userspace (root cause unknown)
-- ❌ uinput injection from userspace (requires 0x20 reports)
-- ❌ eBPF latency measurement (postponed to Phase 3)
+- Complete GIP auth v1 handshake in userspace (RSA PKCS#1 v1.5 key transport and PRF)
+- Byte-for-byte GIP header encoding matching xone (LEB128, padding between varints)
+- Session key derivation (16-byte AES, label-based PRF)
+- SHA-256 transcript synchronisation with the controller
+- CLIENT_FINISH verification through the full crypto chain
+- Power-cycle technique for resetting stale controller state
+- xone-wired patched with HyperX vendor ID support
+- 250 Hz input streaming through xone-wired confirmed
 
-**Why the 0x20 issue doesn't diminish the achievement:**
-The GIP auth handshake is the hardest part of the Xbox One controller protocol. It requires reverse-engineering the certificate format, implementing TLS-style PRF, matching xone's LEB128 encoding quirks (padding between varints, not at end), and maintaining byte-perfect transcript synchronization. No public userspace implementation of this handshake exists for this controller. The 0x20 streaming is the final step that the kernel driver (xone-wired) handles trivially — the mystery is likely a vendor-specific quirk of this HyperX controller, not a protocol gap.
+Not completed:
 
-**But isn't this just what xone does?**
-Yes — that's literally the point. xone's kernel module already implements this handshake; that's how we verified our implementation byte-for-byte, by diffing against xone's usbmon captures. The contribution here isn't inventing a new protocol — it's an independent from-scratch userspace reimplementation validated against the reference implementation, plus a concrete fix to xone itself (the missing HP/HyperX vendor ID that was blocking our controller from working), plus the groundwork for kernel-level latency instrumentation that xone doesn't provide. That's three distinct deliverables, and each stands on its own.
+- 0x20 input reports after CONTROL_COMPLETE from userspace. Root cause unresolved.
+- uinput injection from the userspace path. This depends on receiving 0x20 reports there.
+- eBPF latency measurement. Deferred to the later phase.
 
-### Step 51: What's Next — eBPF Latency
+Remaining 0x20 problem:
+
+The auth implementation covers certificate handling, TLS-style PRF, xone's LEB128 padding rules, and transcript synchronisation. The unresolved step is narrower: after CONTROL_COMPLETE, the controller does not continue sending 0x20 reports to the userspace probe. xone-wired receives those reports. The difference may involve controller-specific state or a vendor-specific command. The evidence gathered so far does not settle that question.
+
+Relation to xone:
+
+xone already implements this handshake in the kernel. I used xone usbmon captures to verify the userspace implementation byte by byte. The work here is a separate userspace implementation, a local xone-wired vendor ID patch, and preparation for kernel latency instrumentation.
+
+### Step 60: Next: eBPF latency
 
 The immediate next step is eBPF latency measurement using xone-wired:
 
@@ -1847,7 +1833,7 @@ kprobe:xone_wired_disconnect
 kprobe:xone_wired_probe
 ```
 
-The `complete_data_in` function is the USB interrupt handler — the earliest point in the kernel where we can timestamp incoming data.
+The `complete_data_in` function is the USB interrupt handler: the earliest point in the kernel where we can timestamp incoming data.
 
 The latency chain we'll measure:
 ```
@@ -1857,6 +1843,5 @@ gamepad report → input subsystem → evdev → userspace read
 
 bpftrace (which we already have, v0.26.0) is sufficient for prototyping. For production, libbpf with CO-RE would be used.
 
----
 
-*End of study guide. This document covers everything built and discovered so far — from the first lsusb through the auth handshake, the GIP header padding fix, the 0x20 mystery, and the pivot to xone-wired. The goal is unchanged: understand the full path from controller button press to userspace input event, and measure every microsecond along the way.*
+End of guide. It covers enumeration, the GIP decoder, the failed init attempts, usbmon analysis, the userspace auth implementation, the header padding correction, the unresolved 0x20 streaming problem, and the move to xone-wired for latency work.
